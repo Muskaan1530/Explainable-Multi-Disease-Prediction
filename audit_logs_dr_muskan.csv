@@ -1,4 +1,11 @@
 patient_id,datetime,disease,risk,confidence
+PT-1004,"25 Dec 2026, 05:23 PM",Diabetes,Low Risk,4.70%
+PT-1004,"25 Dec 2026, 04:19 PM",Chronic Kidney Disease,Low Risk,0.50%
+PT-1004,"25 Dec 2026, 04:08 PM",Heart Disease,High Risk,82.45%
+PT-1004,"25 Dec 2026, 04:07 PM",Heart Disease,High Risk,82.45%
+PT-1004,"25 Dec 2026, 04:03 PM",Heart Disease,High Risk,82.45%
+PT-1004,"25 Dec 2026, 03:46 PM",Heart Disease,High Risk,82.45%
+PT-1004,"22 Dec 2026, 12:52 AM",Heart Disease,High Risk,82.45%
 PT-1004,"10 Nov 2026, 01:10 PM",Chronic Kidney Disease,Low Risk,0.50%
 PT-1004,"04 Nov 2026, 03:01 PM",Chronic Kidney Disease,Low Risk,0.50%
 PT-1004,"04 Nov 2026, 12:07 PM",Heart Disease,High Risk,82.45%

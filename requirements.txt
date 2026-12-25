@@ -1,8 +1,13 @@
 streamlit
+fastapi
+uvicorn
+pydantic
 pandas
 numpy
 plotly
 joblib
 scikit-learn
 xgboost
+pytz
 shap
+requests

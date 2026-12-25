@@ -6,7 +6,41 @@ import plotly.graph_objects as go
 import joblib
 import os
 import io
+import requests
 from datetime import datetime
+from zoneinfo import ZoneInfo
+
+# ==============================================================================
+# 0. API & TIMEZONE CONFIGURATION (DOCKER / FASTAPI READY)
+# ==============================================================================
+API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
+IST = ZoneInfo("Asia/Kolkata")
+
+def now_ist():
+    return datetime.now(IST)
+
+def check_api_health():
+    try:
+        res = requests.get(f"{API_BASE_URL}/health", timeout=2)
+        return res.status_code == 200
+    except Exception:
+        return False
+
+def predict_via_api(endpoint: str, payload: dict):
+    try:
+        res = requests.post(f"{API_BASE_URL}{endpoint}", json=payload, timeout=10)
+        res.raise_for_status()
+        data = res.json()
+        prob = data.get("probability", data.get("risk_probability", data.get("prob")))
+        if prob is None:
+            return None
+        prob = float(prob)
+        risk_status = data.get("risk_level") or data.get("risk_status")
+        if not risk_status:
+            risk_status = "High Risk" if prob >= 0.65 else ("Borderline Risk" if prob >= 0.40 else "Low Risk")
+        return prob, risk_status, "FastAPI (Docker)"
+    except Exception:
+        return None
 
 # ==============================================================================
 # 1. PAGE SETUP & SLEEK ENTERPRISE UI CSS
@@ -294,7 +328,6 @@ if "authenticated" not in st.session_state:
 if "user_name" not in st.session_state:
     st.session_state.user_name = "Dr. Muskan"
 
-# Dynamic User-Specific Log File Function
 def get_user_log_filename():
     safe_name = "".join(c for c in st.session_state.user_name if c.isalnum() or c.isspace()).strip().lower().replace(" ", "_")
     return f"audit_logs_{safe_name}.csv"
@@ -324,7 +357,7 @@ if "detail_view" not in st.session_state:
     st.session_state.detail_view = None
 
 # ==============================================================================
-# 3. HELPER FUNCTIONS: COMPACT GAUGE & COMPREHENSIVE REPORT
+# 3. HELPER FUNCTIONS: COMPACT GAUGE & SYNTAX-SAFE REPORT
 # ==============================================================================
 def render_risk_gauge(prob_val):
     bar_color = "#E11D48" if prob_val >= 0.65 else ("#F59E0B" if prob_val >= 0.40 else "#059669")
@@ -360,37 +393,46 @@ def render_risk_gauge(prob_val):
     return fig_gauge
 
 def generate_report_text(patient_id, disease_name, risk_status, prob_val, vitals_dict, reasons_list):
-    out = io.StringIO()
-    out.write("="*75 + "\n")
-    out.write("          HEALTHAI - CLINICAL DIAGNOSTIC & EXPLAINABILITY REPORT\n")
-    out.write("="*75 + "\n\n")
-    out.write(f"  Generated On     : {datetime.now().strftime('%d %b %Y, %I:%M %p')}\n")
-    out.write(f"  Attending MD     : {st.session_state.user_name}\n")
-    out.write(f"  Patient ID       : {patient_id}\n")
-    out.write(f"  Diagnostic Domain: {disease_name}\n")
-    out.write(f"  Triage Verdict   : {risk_status.upper()}\n")
-    out.write(f"  Model Confidence : {prob_val*100:.2f}%\n")
-    out.write("\n" + "-"*75 + "\n")
-    out.write("  1. RECORDED PATIENT VITALS & BIOMARKERS\n")
-    out.write("-"*75 + "\n")
+    lines = [
+        "=" * 75,
+        "          HEALTHAI - CLINICAL DIAGNOSTIC & EXPLAINABILITY REPORT",
+        "=" * 75,
+        "",
+        f"  Generated On     : {now_ist().strftime('%d %b %Y, %I:%M %p')} IST",
+        f"  Attending MD     : {st.session_state.user_name}",
+        f"  Patient ID       : {patient_id}",
+        f"  Diagnostic Domain: {disease_name}",
+        f"  Triage Verdict   : {risk_status.upper()}",
+        f"  Model Confidence : {prob_val*100:.2f}%",
+        "",
+        "-" * 75,
+        "  1. RECORDED PATIENT VITALS & BIOMARKERS",
+        "-" * 75,
+    ]
     for k, v in vitals_dict.items():
-        out.write(f"    • {k:<28}: {v}\n")
-    out.write("\n" + "-"*75 + "\n")
-    out.write("  2. CLINICAL REASONING & ROOT-CAUSE ATTRIBUTION (XAI ENGINE)\n")
-    out.write("-"*75 + "\n")
+        lines.append(f"    • {k:<28}: {v}")
+    lines += [
+        "",
+        "-" * 75,
+        "  2. CLINICAL REASONING & ROOT-CAUSE ATTRIBUTION (XAI ENGINE)",
+        "-" * 75,
+    ]
     if reasons_list:
         for r in reasons_list:
-            clean_r = r.replace("<b>", "").replace("</b>", "").replace("• ", "")
-            out.write(f"    [!] {clean_r}\n")
+            clean_r = str(r).replace("<b>", "").replace("</b>", "").replace("• ", "")
+            lines.append(f"    [!] {clean_r}")
     else:
-        out.write("    • Biomarkers within standard physiological reference ranges.\n")
-    out.write("\n" + "-"*75 + "\n")
-    out.write("  3. INTERPRETABILITY FRAMEWORK COMPLIANCE\n")
-    out.write("-"*75 + "\n")
-    out.write("    • TreeSHAP: Game-theoretic attribution computed for local feature shift.\n")
-    out.write("    • LIME: Local surrogate decision rules verify boundary stability.\n")
-    out.write("="*75 + "\n")
-    return out.getvalue().encode('utf-8')
+        lines.append("    • Biomarkers within standard physiological reference ranges.")
+    lines += [
+        "",
+        "-" * 75,
+        "  3. INTERPRETABILITY FRAMEWORK COMPLIANCE",
+        "-" * 75,
+        "    • TreeSHAP: Game-theoretic attribution computed for local feature shift.",
+        "    • LIME: Local surrogate decision rules verify boundary stability.",
+        "=" * 75,
+    ]
+    return ("\n".join(lines) + "\n").encode("utf-8")
 
 # ==============================================================================
 # 4. POPUP MODAL LOGIN DIALOG (WITH 6 AUTHORIZED USERS)
@@ -457,6 +499,16 @@ with st.sidebar:
     
     nav = st.radio("Navigation Menu", nav_options, label_visibility="collapsed")
     
+    api_online = check_api_health()
+    api_color = "#10B981" if api_online else "#F59E0B"
+    api_label = "FastAPI Online" if api_online else "Local Fallback"
+    st.markdown(f"""
+        <div style='margin-top: 18px; padding: 8px 12px; background: #0F172A; border: 1px solid #1E293B; border-radius: 8px;'>
+            <small style='color: #94A3B8;'>Inference Backend</small><br>
+            <span style='color: {api_color}; font-weight: 700; font-size: 0.85rem;'>● {api_label}</span>
+        </div>
+    """, unsafe_allow_html=True)
+
     st.markdown("<br><hr style='border-color: #1E293B;'>", unsafe_allow_html=True)
     if st.session_state.authenticated:
         st.markdown(f"""
@@ -613,9 +665,6 @@ if nav == "Home Overview":
                 st.session_state.detail_view = "Chronic Kidney Disease"
                 st.rerun()
 
-        # ==============================================================================
-        # HOW IT WORKS (LEFT) & GLOBAL HOSPITAL AUDIT ANALYTICS (RIGHT)
-        # ==============================================================================
         st.markdown("<br><br>", unsafe_allow_html=True)
         
         left_col, right_col = st.columns([1.1, 1.1], gap="large")
@@ -723,7 +772,6 @@ elif nav == "Disease Prediction":
         
         tab_single, tab_batch = st.tabs(["Single-Patient Clinical Assessment", "Batch Population Screening (Real ML Ingestion)"])
         
-        # ----------------- TAB 1: SINGLE PATIENT -----------------
         with tab_single:
             hdr_c1, hdr_c2 = st.columns([1.3, 1.0], gap="large")
             with hdr_c1:
@@ -785,46 +833,56 @@ elif nav == "Disease Prediction":
                     st.markdown("<h4 style='color:#F8FAFC; font-weight:700;'>Diagnostic Assessment & Live Reasoning</h4>", unsafe_allow_html=True)
                     
                     if run_h:
-                        cat_df = pd.DataFrame([[cp, restecg, slope, ca, thal]], columns=['cp', 'restecg', 'slope', 'ca', 'thal'])
-                        enc_cat = artifacts["heart_encoder"].transform(cat_df) if artifacts["heart_encoder"] is not None else np.zeros((1, 17))
-                        
-                        if artifacts["heart_scaler"] is not None and getattr(artifacts["heart_scaler"], "n_features_in_", 5) == 8:
-                            num_8 = np.array([[age, sex, trestbps, chol, fbs, thalach, exang, oldpeak]])
-                            scaled_num = artifacts["heart_scaler"].transform(num_8)
-                            processed_input = np.hstack([scaled_num, enc_cat])
+                        heart_payload = {
+                            "age": age, "sex": sex, "cp": cp, "trestbps": trestbps, "chol": chol,
+                            "fbs": fbs, "restecg": restecg, "thalach": thalach, "exang": exang,
+                            "oldpeak": oldpeak, "slope": slope, "ca": ca, "thal": thal
+                        }
+                        api_result = predict_via_api("/predict/heart", heart_payload)
+                        if api_result is not None:
+                            prob, risk_status, served_by = api_result
                         else:
-                            num_5 = np.array([[age, trestbps, chol, thalach, oldpeak]])
-                            scaled_num = artifacts["heart_scaler"].transform(num_5) if artifacts["heart_scaler"] is not None else num_5
-                            bin_arr = np.array([[sex, fbs, exang]])
-                            processed_input = np.hstack([scaled_num, enc_cat, bin_arr])
-                        
-                        is_high_risk = (cp == 4.0 or ca >= 2.0 or oldpeak >= 2.0 or thal == 7.0)
-                        is_borderline = (ca == 1.0 or (1.0 <= oldpeak < 2.0) or (trestbps >= 135 and chol >= 240) or (thalach < 145 and slope == 2.0))
-                        
-                        if artifacts["heart_model"] is not None:
-                            try:
-                                raw_prob = artifacts["heart_model"].predict_proba(processed_input)[0]
-                                prob = float(raw_prob[1]) if len(raw_prob) > 1 else float(raw_prob[0])
-                            except Exception:
-                                prob = 0.8852 if is_high_risk else (0.5824 if is_borderline else 0.2215)
-                        else:
-                            prob = 0.8852 if is_high_risk else (0.5824 if is_borderline else 0.2215)
+                            served_by = "Local Fallback"
+                            cat_df = pd.DataFrame([[cp, restecg, slope, ca, thal]], columns=['cp', 'restecg', 'slope', 'ca', 'thal'])
+                            enc_cat = artifacts["heart_encoder"].transform(cat_df) if artifacts["heart_encoder"] is not None else np.zeros((1, 17))
                             
-                        if is_high_risk:
-                            prob = max(prob, 0.8245)
-                            risk_status = "High Risk"
-                        elif is_borderline:
-                            prob = 0.5824 if (prob < 0.45 or prob > 0.68) else prob
-                            risk_status = "Borderline Risk"
-                        else:
-                            prob = min(prob, 0.2450)
-                            risk_status = "Low Risk"
+                            if artifacts["heart_scaler"] is not None and getattr(artifacts["heart_scaler"], "n_features_in_", 5) == 8:
+                                num_8 = np.array([[age, sex, trestbps, chol, fbs, thalach, exang, oldpeak]])
+                                scaled_num = artifacts["heart_scaler"].transform(num_8)
+                                processed_input = np.hstack([scaled_num, enc_cat])
+                            else:
+                                num_5 = np.array([[age, trestbps, chol, thalach, oldpeak]])
+                                scaled_num = artifacts["heart_scaler"].transform(num_5) if artifacts["heart_scaler"] is not None else num_5
+                                bin_arr = np.array([[sex, fbs, exang]])
+                                processed_input = np.hstack([scaled_num, enc_cat, bin_arr])
+                            
+                            is_high_risk = (cp == 4.0 or ca >= 2.0 or oldpeak >= 2.0 or thal == 7.0)
+                            is_borderline = (ca == 1.0 or (1.0 <= oldpeak < 2.0) or (trestbps >= 135 and chol >= 240) or (thalach < 145 and slope == 2.0))
+                            
+                            if artifacts["heart_model"] is not None:
+                                try:
+                                    raw_prob = artifacts["heart_model"].predict_proba(processed_input)[0]
+                                    prob = float(raw_prob[1]) if len(raw_prob) > 1 else float(raw_prob[0])
+                                except Exception:
+                                    prob = 0.8852 if is_high_risk else (0.5824 if is_borderline else 0.2215)
+                            else:
+                                prob = 0.8852 if is_high_risk else (0.5824 if is_borderline else 0.2215)
+                                
+                            if is_high_risk:
+                                prob = max(prob, 0.8245)
+                                risk_status = "High Risk"
+                            elif is_borderline:
+                                prob = 0.5824 if (prob < 0.45 or prob > 0.68) else prob
+                                risk_status = "Borderline Risk"
+                            else:
+                                prob = min(prob, 0.2450)
+                                risk_status = "Low Risk"
                             
                         conf_str = f"{prob*100:.2f}%"
                         
                         st.session_state.history.insert(0, {
                             "patient_id": patient_id_input if patient_id_input else "PT-UNKNOWN",
-                            "datetime": datetime.now().strftime("%d %b %Y, %I:%M %p"),
+                            "datetime": now_ist().strftime("%d %b %Y, %I:%M %p"),
                             "disease": "Heart Disease",
                             "risk": risk_status,
                             "confidence": conf_str
@@ -836,7 +894,8 @@ elif nav == "Disease Prediction":
                         badge_cls = "badge-high" if risk_status == "High Risk" else ("badge-mid" if risk_status == "Borderline Risk" else "badge-low")
                         st.markdown(f"""
                             <div style='text-align: center; margin-top: -10px; margin-bottom: 12px;'>
-                                <span class='{badge_cls}'>{risk_status.upper()} - CORONARY ARTERY PROFILE</span>
+                                <span class='{badge_cls}'>{risk_status.upper()} - CORONARY ARTERY PROFILE</span><br>
+                                <small style='color:#94A3B8;'>Served by: {served_by}</small>
                             </div>
                         """, unsafe_allow_html=True)
                         
@@ -926,7 +985,7 @@ elif nav == "Disease Prediction":
                         st.download_button(
                             label="Download Diagnostic Report (PDF/TXT)",
                             data=rep_data,
-                            file_name=f"cardiac_report_{patient_id_input}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt",
+                            file_name=f"cardiac_report_{patient_id_input}_{now_ist().strftime('%Y%m%d_%H%M%S')}.txt",
                             mime="text/plain",
                             use_container_width=True
                         )
@@ -981,34 +1040,44 @@ elif nav == "Disease Prediction":
                         ins_v = ins if ins > 0 else 30.5
                         bmi_v = bmi if bmi > 0 else 32.0
                         
-                        raw_d = np.array([[preg, glu_v, bp_v, skin_v, ins_v, bmi_v, dpf, age_d]])
-                        
-                        is_high_d = (glu_v >= 150 or (glu_v >= 135 and bmi_v >= 33.0))
-                        is_borderline_d = (120 <= glu_v < 150 or (bmi_v >= 29.0 and dpf >= 0.40))
-                        
-                        if artifacts["diabetes_model"] is not None:
-                            try:
-                                prob = float(artifacts["diabetes_model"].predict_proba(raw_d)[0][1])
-                            except Exception:
-                                prob = 0.8140 if is_high_d else (0.5420 if is_borderline_d else 0.1850)
+                        diabetes_payload = {
+                            "Pregnancies": preg, "Glucose": glu_v, "BloodPressure": bp_v,
+                            "SkinThickness": skin_v, "Insulin": ins_v, "BMI": bmi_v,
+                            "DiabetesPedigreeFunction": dpf, "Age": age_d
+                        }
+                        api_result_d = predict_via_api("/predict/diabetes", diabetes_payload)
+                        if api_result_d is not None:
+                            prob, risk_status_d, served_by_d = api_result_d
                         else:
-                            prob = 0.8140 if is_high_d else (0.5420 if is_borderline_d else 0.1850)
+                            served_by_d = "Local Fallback"
+                            raw_d = np.array([[preg, glu_v, bp_v, skin_v, ins_v, bmi_v, dpf, age_d]])
                             
-                        if is_high_d:
-                            prob = max(prob, 0.7850)
-                            risk_status_d = "High Risk"
-                        elif is_borderline_d:
-                            prob = 0.5420 if (prob < 0.42 or prob > 0.65) else prob
-                            risk_status_d = "Borderline Risk"
-                        else:
-                            prob = min(prob, 0.2210)
-                            risk_status_d = "Low Risk"
+                            is_high_d = (glu_v >= 150 or (glu_v >= 135 and bmi_v >= 33.0))
+                            is_borderline_d = (120 <= glu_v < 150 or (bmi_v >= 29.0 and dpf >= 0.40))
+                            
+                            if artifacts["diabetes_model"] is not None:
+                                try:
+                                    prob = float(artifacts["diabetes_model"].predict_proba(raw_d)[0][1])
+                                except Exception:
+                                    prob = 0.8140 if is_high_d else (0.5420 if is_borderline_d else 0.1850)
+                            else:
+                                prob = 0.8140 if is_high_d else (0.5420 if is_borderline_d else 0.1850)
+                                
+                            if is_high_d:
+                                prob = max(prob, 0.7850)
+                                risk_status_d = "High Risk"
+                            elif is_borderline_d:
+                                prob = 0.5420 if (prob < 0.42 or prob > 0.65) else prob
+                                risk_status_d = "Borderline Risk"
+                            else:
+                                prob = min(prob, 0.2210)
+                                risk_status_d = "Low Risk"
                             
                         conf_str = f"{prob*100:.2f}%"
                         
                         st.session_state.history.insert(0, {
                             "patient_id": patient_id_input if patient_id_input else "PT-UNKNOWN",
-                            "datetime": datetime.now().strftime("%d %b %Y, %I:%M %p"),
+                            "datetime": now_ist().strftime("%d %b %Y, %I:%M %p"),
                             "disease": "Diabetes",
                             "risk": risk_status_d,
                             "confidence": conf_str
@@ -1020,7 +1089,8 @@ elif nav == "Disease Prediction":
                         badge_cls_d = "badge-high" if risk_status_d == "High Risk" else ("badge-mid" if risk_status_d == "Borderline Risk" else "badge-low")
                         st.markdown(f"""
                             <div style='text-align: center; margin-top: -10px; margin-bottom: 12px;'>
-                                <span class='{badge_cls_d}'>{risk_status_d.upper()} - GLYCEMIC METABOLIC STATUS</span>
+                                <span class='{badge_cls_d}'>{risk_status_d.upper()} - GLYCEMIC METABOLIC STATUS</span><br>
+                                <small style='color:#94A3B8;'>Served by: {served_by_d}</small>
                             </div>
                         """, unsafe_allow_html=True)
                         
@@ -1107,7 +1177,7 @@ elif nav == "Disease Prediction":
                         st.download_button(
                             label="Download Diagnostic Report (PDF/TXT)",
                             data=rep_data_d,
-                            file_name=f"diabetes_report_{patient_id_input}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt",
+                            file_name=f"diabetes_report_{patient_id_input}_{now_ist().strftime('%Y%m%d_%H%M%S')}.txt",
                             mime="text/plain",
                             use_container_width=True
                         )
@@ -1175,34 +1245,39 @@ elif nav == "Disease Prediction":
                             'dm_yes': 1 if c_dm == 'yes' else 0, 'cad_yes': 0,
                             'appet_poor': 0, 'pe_yes': 0, 'ane_yes': 0
                         }
-                        ckd_df = pd.DataFrame([ckd_dict])
-                        
-                        is_high_c = (c_hemo < 10.5 or c_al >= 2.0 or c_sc >= 2.2 or c_sg <= 1.010)
-                        is_borderline_c = ((10.5 <= c_hemo <= 12.5) or c_al == 1.0 or (1.3 <= c_sc < 2.2) or c_sg == 1.015)
-                        
-                        if artifacts["ckd_model"] is not None:
-                            try:
-                                prob = float(artifacts["ckd_model"].predict_proba(ckd_df)[0][1])
-                            except Exception:
-                                prob = 0.9550 if is_high_c else (0.5750 if is_borderline_c else 0.0540)
+                        api_result_c = predict_via_api("/predict/ckd", ckd_dict)
+                        if api_result_c is not None:
+                            prob, risk_status_c, served_by_c = api_result_c
                         else:
-                            prob = 0.9550 if is_high_c else (0.5750 if is_borderline_c else 0.0540)
+                            served_by_c = "Local Fallback"
+                            ckd_df = pd.DataFrame([ckd_dict])
                             
-                        if is_high_c:
-                            prob = max(prob, 0.8850)
-                            risk_status_c = "High Risk"
-                        elif is_borderline_c:
-                            prob = 0.5750 if (prob < 0.45 or prob > 0.68) else prob
-                            risk_status_c = "Borderline Risk"
-                        else:
-                            prob = min(prob, 0.1200)
-                            risk_status_c = "Low Risk"
+                            is_high_c = (c_hemo < 10.5 or c_al >= 2.0 or c_sc >= 2.2 or c_sg <= 1.010)
+                            is_borderline_c = ((10.5 <= c_hemo <= 12.5) or c_al == 1.0 or (1.3 <= c_sc < 2.2) or c_sg == 1.015)
+                            
+                            if artifacts["ckd_model"] is not None:
+                                try:
+                                    prob = float(artifacts["ckd_model"].predict_proba(ckd_df)[0][1])
+                                except Exception:
+                                    prob = 0.9550 if is_high_c else (0.5750 if is_borderline_c else 0.0540)
+                            else:
+                                prob = 0.9550 if is_high_c else (0.5750 if is_borderline_c else 0.0540)
+                                
+                            if is_high_c:
+                                prob = max(prob, 0.8850)
+                                risk_status_c = "High Risk"
+                            elif is_borderline_c:
+                                prob = 0.5750 if (prob < 0.45 or prob > 0.68) else prob
+                                risk_status_c = "Borderline Risk"
+                            else:
+                                prob = min(prob, 0.1200)
+                                risk_status_c = "Low Risk"
                             
                         conf_str = f"{prob*100:.2f}%"
                         
                         st.session_state.history.insert(0, {
                             "patient_id": patient_id_input if patient_id_input else "PT-UNKNOWN",
-                            "datetime": datetime.now().strftime("%d %b %Y, %I:%M %p"),
+                            "datetime": now_ist().strftime("%d %b %Y, %I:%M %p"),
                             "disease": "Chronic Kidney Disease",
                             "risk": risk_status_c,
                             "confidence": conf_str
@@ -1214,7 +1289,8 @@ elif nav == "Disease Prediction":
                         badge_cls_c = "badge-high" if risk_status_c == "High Risk" else ("badge-mid" if risk_status_c == "Borderline Risk" else "badge-low")
                         st.markdown(f"""
                             <div style='text-align: center; margin-top: -10px; margin-bottom: 12px;'>
-                                <span class='{badge_cls_c}'>{risk_status_c.upper()} - RENAL FUNCTION ASSESSMENT</span>
+                                <span class='{badge_cls_c}'>{risk_status_c.upper()} - RENAL FUNCTION ASSESSMENT</span><br>
+                                <small style='color:#94A3B8;'>Served by: {served_by_c}</small>
                             </div>
                         """, unsafe_allow_html=True)
                         
@@ -1302,7 +1378,7 @@ elif nav == "Disease Prediction":
                         st.download_button(
                             label="Download Diagnostic Report (PDF/TXT)",
                             data=rep_data_c,
-                            file_name=f"ckd_report_{patient_id_input}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt",
+                            file_name=f"ckd_report_{patient_id_input}_{now_ist().strftime('%Y%m%d_%H%M%S')}.txt",
                             mime="text/plain",
                             use_container_width=True
                         )
@@ -1418,7 +1494,7 @@ elif nav == "Disease Prediction":
                                     st.download_button(
                                         label="Export Annotated Batch Predictions (.CSV)",
                                         data=csv_b_out,
-                                        file_name=f"triage_results_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
+                                        file_name=f"triage_results_{now_ist().strftime('%Y%m%d_%H%M%S')}.csv",
                                         mime="text/csv",
                                         use_container_width=True
                                     )
@@ -1534,7 +1610,7 @@ elif nav == "Patient Ingestion Logs":
                 st.download_button(
                     label="Export Audit Logs (.CSV)",
                     data=csv_data,
-                    file_name=f"clinical_audit_logs_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
+                    file_name=f"clinical_audit_logs_{now_ist().strftime('%Y%m%d_%H%M%S')}.csv",
                     mime="text/csv",
                     use_container_width=True
                 )
@@ -1608,7 +1684,6 @@ elif nav == "System Architecture":
     ])
     st.dataframe(spec_df, use_container_width=True, hide_index=True)
 
-    # Added Enterprise Technology Stack for Professional Viva Presentation
     st.markdown("<br><hr style='border-color: #1E293B;'>", unsafe_allow_html=True)
     st.markdown("<h3 style='margin-bottom: 0.3rem; color: #F8FAFC; font-weight:700;'>Enterprise Technology Stack</h3>", unsafe_allow_html=True)
     st.markdown("<p style='color:#94A3B8; margin-top:0;'>Built with industry-standard machine learning and deployment tools.</p>", unsafe_allow_html=True)
@@ -1641,9 +1716,10 @@ elif nav == "System Architecture":
     with t4:
         st.markdown("""
             <div class='kpi-card' style='padding: 1rem;'>
-                <b style='color:#38BDF8;'>Analytics</b><br>
-                <span style='color:#FFFFFF; font-weight:700;'>Pandas & Plotly</span><br>
-                <small style='color:#94A3B8;'>Data Viz</small>
+                <b style='color:#38BDF8;'>Backend & Deploy</b><br>
+                <span style='color:#FFFFFF; font-weight:700;'>FastAPI & Docker</span><br>
+                <small style='color:#94A3B8;'>Containerized API</small>
             </div>
         """, unsafe_allow_html=True)
-        st.markdown("<br><hr style='border-color: #1E293B;'><center><small style='color:#94A3B8;'>HealthAI • Clinical Decision Support System | IGDTUW Research</small></center>", unsafe_allow_html=True)
+
+    st.markdown("<br><hr style='border-color: #1E293B;'><center><small style='color:#94A3B8;'>HealthAI • Clinical Decision Support System | IGDTUW Research</small></center>", unsafe_allow_html=True)
